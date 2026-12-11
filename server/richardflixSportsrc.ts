@@ -298,6 +298,41 @@ function isIndianaFever(m: { id?: string; title?: string }): boolean {
   return s.includes("indiana-fever") || s.includes("indiana fever");
 }
 
+/** Final NBA Cup 2026: Spurs vs Celtics (Matchora id 2647308, league "NBA Cup"). */
+function isNbaCupSpursCeltics(m: {
+  id?: string;
+  title?: string;
+  leagueName?: string;
+}): boolean {
+  const id = (m.id || "").toLowerCase();
+  if (id.includes("2647308")) return true;
+  const title = (m.title || "").toLowerCase();
+  const league = (m.leagueName || "").toLowerCase();
+  if (!league.includes("nba cup")) return false;
+  const hasSpurs = title.includes("spur") || title.includes("san antonio");
+  const hasCeltics = title.includes("celt") || title.includes("boston");
+  return hasSpurs && hasCeltics;
+}
+
+function isNbaLeagueName(league: string): boolean {
+  const l = league.trim();
+  if (!l) return false;
+  // Exact "NBA" o "NBA Cup" / "NBA Cup Final" — no "NBA G League".
+  if (/^nba$/i.test(l)) return true;
+  if (/^nba\s+cup\b/i.test(l)) return true;
+  return false;
+}
+
+function withFeaturedFlags(m: SportMatch): SportMatch {
+  const featured = Boolean(m.featured) || isIndianaFever(m) || isNbaCupSpursCeltics(m);
+  if (!featured && m.popular) return m;
+  return {
+    ...m,
+    featured: featured || m.featured,
+    popular: Boolean(m.popular) || featured,
+  };
+}
+
 const MATCHUP_STOP = new Set([
   "vs",
   "at",
@@ -549,11 +584,16 @@ async function buildNba(): Promise<SportMatch[]> {
   const recent = pool.filter(isNbaMatch).filter(isUpcomingOrRecent);
   const fromSrc = recent.length ? await dedupeBasketballMatches(recent) : [];
   const fromMatchora = matchoraEventsToMatches([...matchoraLive, ...matchoraEvents], {
-    // Solo NBA (no "NBA G League").
-    leaguePred: (league) => league.trim() === "NBA",
+    // NBA + NBA Cup (final Spurs/Celtics). No "NBA G League".
+    leaguePred: (league) => isNbaLeagueName(league),
     category: "basketball",
   });
-  return mergeMatchesByMatchup(fromMatchora, fromSrc);
+  const merged = mergeMatchesByMatchup(fromMatchora, fromSrc).map(withFeaturedFlags);
+  // Featured (NBA Cup final) arriba; luego por fecha.
+  return merged.sort((a, b) => {
+    if (a.featured !== b.featured) return a.featured ? -1 : 1;
+    return (a.date || 0) - (b.date || 0);
+  });
 }
 
 async function buildNfl(): Promise<SportMatch[]> {
@@ -1524,10 +1564,33 @@ async function buildEnVivo(): Promise<SportMatch[]> {
       } else {
         m.leagueName = LIVE_CATEGORY_LABEL[m.category] || m.category;
       }
-      push(m);
+      push(withFeaturedFlags(m));
     }
   } catch {
     /* Matchora caído */
+  }
+
+  // NBA Cup / featured: mostrar en En vivo desde ~3h antes del tip-off.
+  try {
+    const now = Date.now();
+    for (const m of await buildNba()) {
+      if (!m.featured) continue;
+      const tip = m.date || 0;
+      if (!tip) continue;
+      if (tip - now > 3 * 60 * 60 * 1000) continue;
+      if (now - tip > 4 * 60 * 60 * 1000) continue;
+      push(
+        withFeaturedFlags({
+          ...m,
+          status:
+            tip <= now && now - tip < 4 * 60 * 60 * 1000
+              ? "inprogress"
+              : m.status || "scheduled",
+        }),
+      );
+    }
+  } catch {
+    /* NBA tab caído */
   }
 
   for (const m of await buildEnVivoFromSportSrcV2()) push(m);
@@ -1656,15 +1719,22 @@ async function getDetail(opts: {
       [ev?.home, ev?.away].filter(Boolean).join(" vs ") ||
       String(ev?.league || opts.id);
     let sources = matchoraChannelsToSources(ev?.channels);
-    if (!sources.length) {
-      sources = [
-        {
-          id: `matchora-match-${matchoraRaw}`,
-          embedUrl: matchoraPath(`/embed/match/${matchoraRaw}`),
-          source: "matchora",
-        },
-      ];
-    }
+    // Siempre ofrecer el embed de partido (agrega feeds al acercarse el tip-off).
+    sources = mergeStreamOptions(sources, [
+      {
+        id: `matchora-match-${matchoraRaw}`,
+        embedUrl: matchoraPath(`/embed/match/${matchoraRaw}`),
+        source: "matchora",
+      },
+    ]);
+    // Buscar streams hermanos (español/MX) por cruce de equipos.
+    const byMatchup = await matchoraSourcesByMatchup(fallbackTitle, m?.teams);
+    const bySportSrc = await sportSrcSourcesByMatchup(
+      fallbackTitle,
+      m?.teams,
+      opts.category || m?.category || "basketball",
+    );
+    sources = mergeStreamOptions(sources, byMatchup, bySportSrc);
     const body = {
       success: true,
       data: {
@@ -1673,11 +1743,21 @@ async function getDetail(opts: {
         category: opts.category || m?.category || matchoraCategory(ev?.sport, ev?.league),
         teams: m?.teams,
         leagueName: m?.leagueName || ev?.league,
+        status: m?.status,
+        date: m?.date,
+        featured: isNbaCupSpursCeltics({
+          id: opts.id,
+          title: fallbackTitle,
+          leagueName: m?.leagueName || ev?.league,
+        }),
         sources,
         provider: "matchora",
       },
     };
-    setCached(enrichedKey, body, 60_000);
+    // Cache corta cerca del tip-off: Matchora suele añadir canales en los últimos minutos.
+    const tip = m?.date || 0;
+    const nearTip = tip > 0 && Math.abs(Date.now() - tip) < 3 * 60 * 60 * 1000;
+    setCached(enrichedKey, body, nearTip ? 45_000 : 60_000);
     return { body, cache: "MISS" };
   }
 
