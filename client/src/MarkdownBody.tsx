@@ -1,13 +1,16 @@
 import { useEffect, useId, useRef } from "react";
 import { marked } from "marked";
-import mermaid from "mermaid";
+import type Mermaid from "mermaid";
 import { apiUrl } from "./api";
 
+let mermaidApi: typeof Mermaid | null = null;
 let mermaidReady = false;
 
-function ensureMermaid() {
-  if (mermaidReady) return;
-  mermaid.initialize({
+async function ensureMermaid(): Promise<typeof Mermaid> {
+  if (mermaidApi && mermaidReady) return mermaidApi;
+  const mod = await import("mermaid");
+  mermaidApi = mod.default;
+  mermaidApi.initialize({
     startOnLoad: false,
     securityLevel: "loose",
     theme: "neutral",
@@ -35,6 +38,7 @@ function ensureMermaid() {
     },
   });
   mermaidReady = true;
+  return mermaidApi;
 }
 
 function decodeEntities(html: string) {
@@ -120,9 +124,9 @@ export function MarkdownBody({ text, streaming }: Props) {
     if (!nodes.length) return;
 
     let cancelled = false;
-    ensureMermaid();
 
     void (async () => {
+      const mermaid = await ensureMermaid();
       for (const [i, node] of Array.from(nodes).entries()) {
         if (cancelled) return;
         const source = decodeEntities(node.textContent || "").trim();

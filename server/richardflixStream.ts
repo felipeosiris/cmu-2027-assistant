@@ -541,22 +541,39 @@ async function fetchUnlimPage(
       }
       text += decoder.decode(value, { stream: true });
       if (res.status >= 400) continue;
-      if (text.includes("finalizePlayer(") || text.includes("EMBEDS = ")) {
-        const data = parseEmbedsMap(text);
-        if (data) return { status: res.status, text, data, complete: true };
-      }
+      /* Seguir leyendo: MasterX / mmv lat a veces llegan después de finalizePlayer. */
     }
   } catch {
     /* timeout: se evalúa lo recibido */
   } finally {
     reader.cancel().catch(() => {});
   }
+  let data = res.status < 400 ? parseEmbedsMap(text) : null;
+  if (data) data = mergeEmbedsWithMmvLatFromHtml(data, text);
   return {
     status: res.status,
     text,
-    data: res.status < 400 ? parseEmbedsMap(text) : null,
+    data,
     complete,
   };
+}
+
+function mergeEmbedsWithMmvLatFromHtml(embeds: EmbedsMap, html: string): EmbedsMap {
+  const urls = extractMmvLatUrlsFromHtml(html);
+  if (!urls.length) return promoteLatinoMmvDirect(embeds);
+  const lat = { ...(embeds.latino ?? {}), direct: urls[0] };
+  return promoteLatinoMmvDirect({ ...embeds, latino: lat });
+}
+
+function extractMmvLatUrlsFromHtml(html: string): string[] {
+  const found: string[] = [];
+  const re = /https:\/\/unlimplay\.com\/mmv\.php\/[^"'\s\\]+\/lat\/[^"'\s\\]+\/index\.m3u8/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(html))) {
+    const u = m[0];
+    if (!isBrokenUnlimUrl(u) && !found.includes(u)) found.push(u);
+  }
+  return found;
 }
 
 type UnlimEmbedsOpts = {

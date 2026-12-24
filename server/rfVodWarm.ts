@@ -16,7 +16,7 @@ const CONCURRENCY = 3;
 
 const HOME_MOVIE_GENRE_IDS = [28, 35, 18, 27, 878, 16, 10749, 12];
 /** TMDB ids que siempre se precalientan (p. ej. títulos pedidos en Latino). */
-const PINNED_MOVIE_IDS = [557]; // Spider-Man (2002)
+const PINNED_MOVIE_IDS = [557, 1003596]; // Spider-Man (2002), Avengers: Doomsday
 const HOME_TV_GENRE_IDS = [18, 35, 80, 10765, 16, 10759, 9648];
 const MX_PROVIDERS = [8, 337, 119];
 
@@ -219,7 +219,7 @@ export function mountRfVodWarm(router: Router): void {
     });
   });
 
-  router.post("/stream/warm", (req, res) => {
+  router.post("/stream/warm", async (req, res) => {
     const expected = process.env.RF_WARM_KEY?.trim();
     if (!expected || req.get("x-warm-key")?.trim() !== expected) {
       res.status(401).json({ ok: false, error: "unauthorized" });
