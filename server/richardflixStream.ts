@@ -247,12 +247,13 @@ function embedPagePaths(opts: {
   episode?: number;
 }): string[] {
   const { type, tmdbId, season = 1, episode = 1 } = opts;
+  // /f/embed suele traer finalizePlayer(); /play/embed a veces responde vacío y no hay que cortar ahí.
   if (type === "movie") {
-    return [`/play/embed/movie/${tmdbId}`, `/f/embed/movie/${tmdbId}`, `/embed/movie/${tmdbId}`];
+    return [`/f/embed/movie/${tmdbId}`, `/play/embed/movie/${tmdbId}`, `/embed/movie/${tmdbId}`];
   }
   return [
-    `/play/embed/tv/${tmdbId}/${season}/${episode}`,
     `/f/embed/tv/${tmdbId}/${season}/${episode}`,
+    `/play/embed/tv/${tmdbId}/${season}/${episode}`,
     `/embed/tv/${tmdbId}/${season}/${episode}`,
   ];
 }
@@ -600,9 +601,10 @@ async function fetchUnlimEmbedsLive(
   // Solo omitir Vimeos si ya hay un .m3u8 real; cps.php / basura no cuenta.
   const direct = usableDirectUrl(page.data?.latino?.direct) ? null : await directPromise;
   if (!page.data && !direct) return { data: null, cacheable: false };
-  const data: EmbedsMap = { ...(page.data ?? {}) };
+  let data: EmbedsMap = { ...(page.data ?? {}) };
   // Vimeos al final para que pise cps.php / basura del scrape de página.
   if (direct) data.latino = { ...(data.latino ?? {}), direct };
+  data = promoteLatinoMmvDirect(data);
   return { data, cacheable: page.cacheable || Boolean(direct) };
 }
 
@@ -628,7 +630,7 @@ async function fetchUnlimEmbedsPage(
           unlimDownUntil = Date.now() + UNLIM_DOWN_TTL_MS;
           return { data: null, cacheable: false };
         }
-        if (status < 400) return { data: null, cacheable: complete };
+        // Página OK sin EMBEDS: probar la siguiente ruta (/f/embed, etc.).
       } catch {
         /* next */
       }
@@ -643,13 +645,14 @@ async function ensureLatinoDirect(
   opts: UnlimEmbedsOpts,
   embeds: EmbedsMap,
 ): Promise<EmbedsMap> {
-  if (usableDirectUrl(embeds.latino?.direct)) return embeds;
+  const promoted = promoteLatinoMmvDirect(embeds);
+  if (usableDirectUrl(promoted.latino?.direct)) return promoted;
   const direct = await fetchVimeosDirect(opts);
-  if (!direct) return embeds;
-  return {
-    ...embeds,
-    latino: { ...(embeds.latino ?? {}), direct },
-  };
+  if (!direct) return promoted;
+  return promoteLatinoMmvDirect({
+    ...promoted,
+    latino: { ...(promoted.latino ?? {}), direct },
+  });
 }
 
 export async function fetchUnlimEmbeds(
@@ -981,6 +984,24 @@ function usableDirectUrl(u: unknown): u is string {
   return typeof u === "string" && u.includes(".m3u8") && !isBrokenUnlimUrl(u);
 }
 
+/** MasterX latino de Unlim (mmv.php/.../lat/.../index.m3u8) — audio latino, sin embed. */
+function isTrustedLatinoMmvHls(url: string): boolean {
+  return /\/mmv\.php\//i.test(url) && /\/lat\//i.test(url) && /\.m3u8/i.test(url) && !isBrokenUnlimUrl(url);
+}
+
+function promoteLatinoMmvDirect(embeds: EmbedsMap): EmbedsMap {
+  if (usableDirectUrl(embeds.latino?.direct)) return embeds;
+  const lat = embeds.latino;
+  if (!lat || typeof lat !== "object") return embeds;
+  let direct: string | null = null;
+  for (const [name, url] of Object.entries(lat)) {
+    if (typeof url !== "string" || !isTrustedLatinoMmvHls(url)) continue;
+    if (!direct || /master\s*x\s*1/i.test(name)) direct = url;
+  }
+  if (!direct) return embeds;
+  return { ...embeds, latino: { ...lat, direct } };
+}
+
 async function isReachablePlaylist(url: string, referer: string): Promise<boolean> {
   const probe = await probePlaylist(url, referer);
   return probe.ok;
@@ -1214,7 +1235,7 @@ export async function resolvePlayableStream(
             ),
           ]);
           if (probe.ok) {
-            if (preferPublicLang && !probe.hasSpanishAudio) {
+            if (preferPublicLang && !probe.hasSpanishAudio && !isTrustedLatinoMmvHls(direct)) {
               // Direct sin audio ES → no usar (suele ser inglés).
               continue;
             }

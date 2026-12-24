@@ -15,6 +15,8 @@ const STALE_MS = 5 * 60 * 60 * 1000;
 const CONCURRENCY = 3;
 
 const HOME_MOVIE_GENRE_IDS = [28, 35, 18, 27, 878, 16, 10749, 12];
+/** TMDB ids que siempre se precalientan (p. ej. títulos pedidos en Latino). */
+const PINNED_MOVIE_IDS = [557]; // Spider-Man (2002)
 const HOME_TV_GENRE_IDS = [18, 35, 80, 10765, 16, 10759, 9648];
 const MX_PROVIDERS = [8, 337, 119];
 
@@ -167,6 +169,14 @@ async function runCycle(): Promise<void> {
   try {
     const pinned = await pinnedTargets();
     const pinnedKeys = new Set(pinned.map(unlimEmbedsKey));
+    for (const tmdbId of PINNED_MOVIE_IDS) {
+      const t: Target = { type: "movie", tmdbId };
+      const k = unlimEmbedsKey(t);
+      if (!pinnedKeys.has(k)) {
+        pinnedKeys.add(k);
+        pinned.unshift(t);
+      }
+    }
     const targets = [...pinned, ...(await homeTargets()).filter((t) => !pinnedKeys.has(unlimEmbedsKey(t)))];
     const ages = await vodCacheAges(targets.map(unlimEmbedsKey));
     const now = Date.now();
@@ -219,6 +229,13 @@ export function mountRfVodWarm(router: Router): void {
       res.status(503).json({ ok: false, error: "RF_FIREBASE_SA no configurado" });
       return;
     }
+    const movieId = Number(req.query.movie || req.query.tmdb);
+    if (movieId && !Number.isNaN(movieId)) {
+      const r = await warmUnlimEmbeds({ type: "movie", tmdbId: movieId });
+      res.json({ ok: r === "ok", movie: movieId, result: r });
+      return;
+    }
+
     const start = req.query.start === "1" && !status.running;
     if (start) void runCycle();
     res.json({ started: start, ...status });
