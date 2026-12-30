@@ -375,7 +375,7 @@ function trackHasPlayableExternal(track: Record<string, string>): boolean {
 function embedsLookUsable(embeds: EmbedsMap): boolean {
   for (const [lang, track] of Object.entries(embeds)) {
     if (lang === "searched_names" || !track || typeof track !== "object") continue;
-    if (typeof track.direct === "string" && track.direct.startsWith("http") && !isBrokenUnlimUrl(track.direct)) {
+    if (typeof track.direct === "string" && track.direct.startsWith("http") && (!isBrokenUnlimUrl(track.direct) || /\/cps\.php/i.test(track.direct))) {
       return true;
     }
     if (typeof track.remux === "string" && track.remux.startsWith("http") && !isBrokenUnlimUrl(track.remux)) {
@@ -622,6 +622,7 @@ async function fetchUnlimEmbedsLive(
   // Vimeos al final para que pise cps.php / basura del scrape de página.
   if (direct) data.latino = { ...(data.latino ?? {}), direct };
   data = promoteLatinoMmvDirect(data);
+  data = await promoteLatinoCpsDirect(data, embedReferer(opts));
   return { data, cacheable: page.cacheable || Boolean(direct) };
 }
 
@@ -658,12 +659,36 @@ async function fetchUnlimEmbedsPage(
   return { data: null, cacheable: false };
 }
 
+async function promoteLatinoCpsDirect(embeds: EmbedsMap, referer: string): Promise<EmbedsMap> {
+  const lat = embeds.latino;
+  if (!lat || typeof lat !== "object") return embeds;
+  if (typeof lat.direct === "string" && /\/mmv\.php\//i.test(lat.direct)) return embeds;
+  const hosts = ["earnvids", "earnvid", "streamwish", "streamwish 2", "hls", "filelions", "vidhide"];
+  const candidates = [
+    ...hosts.map((h) => lat[h]).filter((u): u is string => typeof u === "string"),
+    ...Object.values(lat).filter((u): u is string => typeof u === "string"),
+  ];
+  const seen = new Set<string>();
+  for (const url of candidates) {
+    if (seen.has(url) || !/\/cps\.php/i.test(url)) continue;
+    seen.add(url);
+    if (await isReachablePlaylist(url, referer)) {
+      return { ...embeds, latino: { ...lat, direct: url } };
+    }
+  }
+  return embeds;
+}
+
 async function ensureLatinoDirect(
   opts: UnlimEmbedsOpts,
   embeds: EmbedsMap,
 ): Promise<EmbedsMap> {
-  const promoted = promoteLatinoMmvDirect(embeds);
-  if (usableDirectUrl(promoted.latino?.direct)) return promoted;
+  const referer = embedReferer(opts);
+  let promoted = promoteLatinoMmvDirect(embeds);
+  promoted = await promoteLatinoCpsDirect(promoted, referer);
+  if (usableDirectUrl(promoted.latino?.direct) || /\/cps\.php/i.test(String(promoted.latino?.direct || ""))) {
+    return promoted;
+  }
   const direct = await fetchVimeosDirect(opts);
   if (!direct) return promoted;
   return promoteLatinoMmvDirect({
@@ -1499,7 +1524,7 @@ export function mountRichardflixStream(router: Router): void {
         (h) => !publicHosts.includes(h),
       );
       const nativeHosts: string[] = [];
-      if (usableDirectUrl(track.direct)) nativeHosts.push("direct");
+      if (usableDirectUrl(track.direct) || /\/cps\.php/i.test(String(track.direct || ""))) nativeHosts.push("direct");
       if (
         typeof track.remux === "string" &&
         track.remux.startsWith("http") &&
@@ -1528,7 +1553,11 @@ export function mountRichardflixStream(router: Router): void {
           ];
       const mergedTrack = {
         ...Object.fromEntries(
-          Object.entries(track).filter(([, u]) => typeof u === "string" && !isBrokenUnlimUrl(u)),
+          Object.entries(track).filter(
+            ([k, u]) =>
+              typeof u === "string" &&
+              (!isBrokenUnlimUrl(u) || (k === "direct" && /\/cps\.php/i.test(u))),
+          ),
         ),
         ...Object.fromEntries(list.map((e) => [e.host, e.url])),
       };
@@ -1605,6 +1634,8 @@ export function mountRichardflixStream(router: Router): void {
 
       // vimeos (stream "direct" de UnlimPlay) responde 403 si llega Referer de unlimplay.
       const noReferer = /(^|\.)vimeos\.[a-z]+$/i.test(new URL(u).hostname);
+      const unlimEmbed =
+        /unlimplay\.com$/i.test(new URL(u).hostname) && /\/(f\/)?(play\/)?embed\//i.test(u);
 
       const headers: Record<string, string> = isEmby
         ? {
@@ -1617,7 +1648,18 @@ export function mountRichardflixStream(router: Router): void {
           }
         : noReferer
           ? { "User-Agent": UA, Accept: "*/*" }
-          : {
+          : unlimEmbed
+            ? {
+                "User-Agent": UA,
+                Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language": "es-MX,es;q=0.9",
+                Referer: r || `${UNLIM}/`,
+                "Sec-Fetch-Dest": "iframe",
+                "Sec-Fetch-Mode": "navigate",
+                "Sec-Fetch-Site": "cross-site",
+                "Upgrade-Insecure-Requests": "1",
+              }
+            : {
               "User-Agent": UA,
               Referer: r,
               Accept: "*/*",
@@ -1664,7 +1706,7 @@ export function mountRichardflixStream(router: Router): void {
 
       res.setHeader("Content-Type", ct || "application/octet-stream");
       res.setHeader("Access-Control-Allow-Origin", "*");
-      res.setHeader("Cache-Control", "public, max-age=3600");
+      res.setHeader("Cache-Control", unlimEmbed ? "no-store" : "public, max-age=3600");
       if (!upstream.body) {
         res.status(502).send("empty upstream");
         return;
