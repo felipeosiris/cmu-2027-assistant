@@ -1001,9 +1001,11 @@ function usableDirectUrl(u: unknown): u is string {
   return typeof u === "string" && u.includes(".m3u8") && !isBrokenUnlimUrl(u);
 }
 
-/** MasterX latino de Unlim (mmv.php/.../lat/.../index.m3u8) — audio latino, sin embed. */
+/** MasterX del bucket latino: /lat/ o /auto/ (nunca /esp/ ni /sub/). */
 function isTrustedLatinoMmvHls(url: string): boolean {
-  return /\/mmv\.php\//i.test(url) && /\/lat\//i.test(url) && /\.m3u8/i.test(url) && !isBrokenUnlimUrl(url);
+  if (!/\/mmv\.php\//i.test(url) || !/\.m3u8/i.test(url) || isBrokenUnlimUrl(url)) return false;
+  if (/\/(esp|sub)\//i.test(url)) return false;
+  return /\/(lat|auto)\//i.test(url);
 }
 
 function promoteLatinoMmvDirect(embeds: EmbedsMap): EmbedsMap {
@@ -1011,12 +1013,18 @@ function promoteLatinoMmvDirect(embeds: EmbedsMap): EmbedsMap {
   const lat = embeds.latino;
   if (!lat || typeof lat !== "object") return embeds;
   let direct: string | null = null;
+  let fallback: string | null = null;
   for (const [name, url] of Object.entries(lat)) {
     if (typeof url !== "string" || !isTrustedLatinoMmvHls(url)) continue;
-    if (!direct || /master\s*x\s*1/i.test(name)) direct = url;
+    if (/\/lat\//i.test(url)) {
+      if (!direct || /master\s*x\s*1/i.test(name)) direct = url;
+    } else if (!fallback || /master\s*x\s*1/i.test(name)) {
+      fallback = url;
+    }
   }
-  if (!direct) return embeds;
-  return { ...embeds, latino: { ...lat, direct } };
+  const picked = direct || fallback;
+  if (!picked) return embeds;
+  return { ...embeds, latino: { ...lat, direct: picked } };
 }
 
 async function isReachablePlaylist(url: string, referer: string): Promise<boolean> {
@@ -1073,8 +1081,11 @@ async function resolveHostStream(
   };
 
   if (host === "direct") {
-    // cps.php?x=.m3u8 no es un playlist: no tratarlo como HLS por el query string.
+    // cps.php a veces SÍ devuelve un master m3u8 (p. ej. Transformers 2007 latino).
     if (isBrokenUnlimUrl(embedUrl)) {
+      if (/\/cps\.php/i.test(embedUrl) && (await isReachablePlaylist(embedUrl, referer))) {
+        return { streamUrl: embedUrl, kind: "hls" };
+      }
       const nested = unwrapNested(embedUrl);
       if (nested && !isBrokenUnlimUrl(nested.streamUrl)) return nested;
       return { streamUrl: null, kind: "embed" };
@@ -1244,7 +1255,7 @@ export async function resolvePlayableStream(
       const direct = track.direct;
       if (typeof direct === "string" && (usableDirectUrl(direct) || isBrokenUnlimUrl(direct))) {
         const { streamUrl, kind } = await resolveHostStream("direct", direct, referer);
-        if (streamUrl && kind === "hls" && !isBrokenUnlimUrl(streamUrl)) {
+        if (streamUrl && kind === "hls" && (!isBrokenUnlimUrl(streamUrl) || /\/cps\.php/i.test(streamUrl))) {
           const probe = await Promise.race([
             probePlaylist(streamUrl, referer),
             new Promise<{ ok: boolean; hasSpanishAudio: boolean; timedOut?: boolean }>((r) =>
@@ -1252,7 +1263,12 @@ export async function resolvePlayableStream(
             ),
           ]);
           if (probe.ok) {
-            if (preferPublicLang && !probe.hasSpanishAudio && !isTrustedLatinoMmvHls(direct)) {
+            if (
+              preferPublicLang &&
+              !probe.hasSpanishAudio &&
+              !isTrustedLatinoMmvHls(direct) &&
+              !/\/cps\.php/i.test(direct)
+            ) {
               // Direct sin audio ES → no usar (suele ser inglés).
               continue;
             }
@@ -1631,7 +1647,10 @@ export function mountRichardflixStream(router: Router): void {
           return;
         }
         if (text.includes("#EXTM3U") || text.includes("#EXT-X-")) {
-          const rewritten = rewriteM3u8(text, u, r, req, {
+          // Unlim mmv redirige al CDN; las rutas relativas (720.mp4/index.m3u8)
+          // hay que resolverlas contra la URL final, no contra mmv.php.
+          const playlistBase = upstream.url || u;
+          const rewritten = rewriteM3u8(text, playlistBase, r, req, {
             stripSubs: req.query.nosubs !== "0",
             audioEs: req.query.audio === "es",
           });

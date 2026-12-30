@@ -16,7 +16,14 @@ const CONCURRENCY = 3;
 
 const HOME_MOVIE_GENRE_IDS = [28, 35, 18, 27, 878, 16, 10749, 12];
 /** TMDB ids que siempre se precalientan (p. ej. títulos pedidos en Latino). */
-const PINNED_MOVIE_IDS = [557, 1003596]; // Spider-Man (2002), Avengers: Doomsday
+const PINNED_MOVIE_IDS = [
+  557, 1003596, // Spider-Man (2002), Avengers: Doomsday
+  1858, 8373, 38356, 91314, 335988, 424783, 667538, 698687, 1857, // Transformers live + 1986
+  268092, 414740, 521494, 535401, 25565, // Transformers animadas
+];
+const PINNED_SERIES_IDS = [
+  4269, 958, 932, 10548, 32910, 38881, 63090, 83002, 157747, 100617, 117682, 128255,
+];
 const HOME_TV_GENRE_IDS = [18, 35, 80, 10765, 16, 10759, 9648];
 const MX_PROVIDERS = [8, 337, 119];
 
@@ -131,7 +138,8 @@ export async function homeTargets(): Promise<Target[]> {
 /** Todos los episodios de las series fijadas; van primero en la cola. */
 async function pinnedTargets(): Promise<Target[]> {
   const out: Target[] = [];
-  for (const id of await vodPinnedSeries()) {
+  const seriesIds = [...new Set([...(await vodPinnedSeries()), ...PINNED_SERIES_IDS])];
+  for (const id of seriesIds) {
     try {
       const res = await fetch(`${TMDB}/tv/${id}?api_key=${TMDB_KEY}&language=es-MX`, {
         signal: AbortSignal.timeout(10000),
